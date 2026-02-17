@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>슈퍼 네모 피하기: 상점 에디션</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a2e;
+            color: white;
+            font-family: 'Arial', sans-serif;
+            touch-action: none; /* 모바일 스크롤 방지 */
+        }
+        #gameCanvas {
+            display: block;
+            margin: 0 auto;
+            background: linear-gradient(to bottom, #16213e, #0f3460);
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+        /* UI 레이아웃 */
+        .ui-layer {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* 클릭 통과 */
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        .top-bar {
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 15px;
+            box-sizing: border-box;
+            font-size: 20px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px black;
+        }
+        /* 버튼 스타일 */
+        .btn {
+            pointer-events: auto;
+            background: #e94560;
+            color: white;
+            border: none;
+            padding: 12px 25px;
+            font-size: 18px;
+            border-radius: 30px;
+            cursor: pointer;
+            box-shadow: 0 4px 0 #c0273f;
+            transition: transform 0.1s;
+            margin: 5px;
+        }
+        .btn:active { transform: translateY(4px); box-shadow: none; }
+        .btn-blue { background: #0f3460; box-shadow: 0 4px 0 #0a2446; }
+        
+        /* 화면들 */
+        #startScreen, #gameOverScreen, #shopScreen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+            z-index: 10;
+        }
+        h1 { font-size: 40px; margin: 0 0 20px 0; color: #ffd700; text-shadow: 0 0 10px orange; }
+        p { font-size: 18px; color: #ccc; margin-bottom: 30px; text-align: center; line-height: 1.5; }
+        
+        /* 상점 그리드 */
+        .skin-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+        .skin-item {
+            background: #333;
+            border: 2px solid #555;
+            border-radius: 10px;
+            padding: 15px;
+            text-align: center;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        .skin-item.selected { border-color: #00ff00; background: #224422; }
+        .skin-item:hover { transform: scale(1.05); }
+        .price-tag { display: block; font-size: 12px; margin-top: 5px; color: #ffd700; }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div class="ui-layer">
+        <div class="top-bar">
+            <span id="scoreDisplay">점수: 0</span>
+            <span id="coinDisplay">💰 0</span>
+        </div>
+    </div>
+
+    <div id="startScreen">
+        <h1>🚀 네모 피하기</h1>
+        <p>마우스나 터치로 움직이세요.<br>빨간 적은 피하고 노란 동전은 드세요!</p>
+        <div>
+            <button class="btn" onclick="game.start()">게임 시작</button>
+            <button class="btn btn-blue" onclick="ui.openShop()">상점</button>
+        </div>
+    </div>
+
+    <div id="gameOverScreen" style="display: none;">
+        <h1 style="color: #ff4444;">GAME OVER</h1>
+        <p>최종 점수: <span id="finalScore">0</span><br>최고 기록: <span id="bestScore">0</span></p>
+        <div>
+            <button class="btn" onclick="game.start()">다시 하기</button>
+            <button class="btn btn-blue" onclick="ui.openShop()">상점 가기</button>
+        </div>
+    </div>
+
+    <div id="shopScreen" style="display: none;">
+        <h2>🛒 스킨 상점</h2>
+        <p>보유 코인: <span id="shopCoins">0</span></p>
+        <div class="skin-grid" id="skinGrid"></div>
+        <button class="btn btn-blue" onclick="ui.closeShop()">나가기</button>
+    </div>
+
+    <script>
+        // --- 1. 오디오 시스템 (파일 없이 소리 생성) ---
+        const audioSys = {
+            ctx: null,
+            init: function() {
+                if (!this.ctx) {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+            },
+            playTone: function(freq, type, duration, vol=0.1) {
+                if (!this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start();
+                osc.stop(this.ctx.currentTime + duration);
+            },
+            playCoin: function() { this.playTone(1200, 'sine', 0.1, 0.2); this.playTone(1800, 'sine', 0.1, 0.2); },
+            playDie: function() { this.playTone(200, 'sawtooth', 0.5, 0.3); this.playTone(100, 'sawtooth', 0.5, 0.3); },
+            playBGM: function() {
+                // 간단한 배경음 루프 (틱-톡-틱-톡)
+                if(!game.isRunning) return;
+                const time = this.ctx.currentTime;
+                const beat = Math.floor(time * 4) % 4; // 빠르기 조절
+                if (beat === 0 && this.lastBeat !== 0) this.playTone(300, 'triangle', 0.05, 0.02);
+                if (beat === 2 && this.lastBeat !== 2) this.playTone(200, 'triangle', 0.05, 0.02);
+                this.lastBeat = beat;
+            },
+            lastBeat: -1
+        };
+
+        // --- 2. 데이터 저장소 & 스킨 데이터 ---
+        const data = {
+            coins: parseInt(localStorage.getItem('coins')) || 0,
+            bestScore: parseInt(localStorage.getItem('bestScore')) || 0,
+            inventory: JSON.parse(localStorage.getItem('inventory')) || [0], // 0번 스킨은 기본 보유
+            equipped: parseInt(localStorage.getItem('equipped')) || 0,
+            skins: [
+                { id: 0, icon: "🟦", name: "기본 네모", price: 0 },
+                { id: 1, icon: "😎", name: "쿨가이", price: 50 },
+                { id: 2, icon: "🐱", name: "냥냥이", price: 100 },
+                { id: 3, icon: "🚀", name: "로켓", price: 200 },
+                { id: 4, icon: "💩", name: "황금똥", price: 500 },
+                { id: 5, icon: "👽", name: "외계인", price: 1000 }
+            ],
+            save: function() {
+                localStorage.setItem('coins', this.coins);
+                localStorage.setItem('bestScore', this.bestScore);
+                localStorage.setItem('inventory', JSON.stringify(this.inventory));
+                localStorage.setItem('equipped', this.equipped);
+            }
+        };
+
+        // --- 3. 게임 로직 ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        let player = { x: 0, y: 0, size: 30 };
+        let enemies = [];
+        let coins = [];
+        let particles = [];
+        let score = 0;
+        let frame = 0;
+
+        // 캔버스 크기 조절 (반응형)
+        function resize() {
+            canvas.width = window.innerWidth > 600 ? 600 : window.innerWidth;
+            canvas.height = window.innerHeight;
+            player.y = canvas.height - 100;
+            player.x = canvas.width / 2;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 입력 처리 (마우스 & 터치 통합)
+        function movePlayer(clientX) {
+            const rect = canvas.getBoundingClientRect();
+            let x = clientX - rect.left;
+            if (x < 0) x = 0;
+            if (x > canvas.width) x = canvas.width;
+            player.x = x;
+        }
+        canvas.addEventListener('mousemove', e => movePlayer(e.clientX));
+        canvas.addEventListener('touchmove', e => {
+            e.preventDefault(); // 스크롤 방지
+            movePlayer(e.touches[0].clientX);
+        }, {passive: false});
+
+        const game = {
+            isRunning: false,
+            start: function() {
+                audioSys.init(); // 오디오 시작
+                document.getElementById('startScreen').style.display = 'none';
+                document.getElementById('gameOverScreen').style.display = 'none';
+                document.getElementById('shopScreen').style.display = 'none';
+                
+                this.isRunning = true;
+                score = 0;
+                enemies = [];
+                coins = [];
+                particles = [];
+                frame = 0;
+                player.x = canvas.width / 2;
+                player.y = canvas.height * 0.8;
+                
+                ui.update();
+                loop();
+            },
+            over: function() {
+                this.isRunning = false;
+                audioSys.playDie();
+                if (score > data.bestScore) data.bestScore = score;
+                data.save();
+                
+                document.getElementById('finalScore').innerText = Math.floor(score);
+                document.getElementById('bestScore').innerText = data.bestScore;
+                document.getElementById('gameOverScreen').style.display = 'flex';
+            }
+        };
+
+        function createParticle(x, y, color) {
+            for(let i=0; i<8; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 5,
+                    vy: (Math.random() - 0.5) * 5,
+                    life: 1.0,
+                    color: color
+                });
+            }
+        }
+
+        function loop() {
+            if (!game.isRunning) return;
+
+            // 배경 클리어
+            ctx.fillStyle = '#1a1a2e';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            audioSys.playBGM(); // 배경 비트
+
+            // 플레이어 그리기 (스킨 적용)
+            ctx.font = "30px Arial";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(data.skins[data.equipped].icon, player.x, player.y);
+
+            // 적군 생성 및 이동
+            if (frame % 30 === 0) {
+                const size = Math.random() * 20 + 20;
+                enemies.push({
+                    x: Math.random() * (canvas.width - size),
+                    y: -50,
+                    w: size, h: size,
+                    speed: Math.random() * 3 + 3 + (score * 0.01)
+                });
+            }
+
+            // 동전 생성 (가끔)
+            if (frame % 100 === 0) {
+                coins.push({
+                    x: Math.random() * (canvas.width - 30),
+                    y: -50,
+                    size: 20,
+                    speed: 3
+                });
+            }
+
+            // 적군 로직
+            ctx.fillStyle = '#ff4136';
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                e.y += e.speed;
+                ctx.fillRect(e.x, e.y, e.w, e.h);
+
+                // 충돌 체크
+                if (Math.abs(player.x - (e.x + e.w/2)) < e.w/2 + 10 &&
+                    Math.abs(player.y - (e.y + e.h/2)) < e.h/2 + 10) {
+                    game.over();
+                    return;
+                }
+                
+                if (e.y > canvas.height) {
+                    enemies.splice(i, 1);
+                    score += 1; // 점수 증가
+                }
+            }
+
+            // 동전 로직
+            ctx.fillStyle = '#ffd700';
+            for (let i = coins.length - 1; i >= 0; i--) {
+                let c = coins[i];
+                c.y += c.speed;
+                
+                // 동전 그리기 (단순 원)
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, c.size/2, 0, Math.PI*2);
+                ctx.fill();
+
+                // 획득 체크
+                const dist = Math.hypot(player.x - c.x, player.y - c.y);
+                if (dist < 30) {
+                    coins.splice(i, 1);
+                    data.coins += 10;
+                    score += 5;
+                    audioSys.playCoin();
+                    createParticle(c.x, c.y, '#ffd700');
+                    data.save(); // 먹을 때마다 저장
+                } else if (c.y > canvas.height) {
+                    coins.splice(i, 1);
+                }
+            }
+
+            // 파티클 로직
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.05;
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x, p.y, 5, 5);
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+            ctx.globalAlpha = 1.0;
+
+            ui.update();
+            frame++;
+            requestAnimationFrame(loop);
+        }
+
+        // --- 4. UI 및 상점 로직 ---
+        const ui = {
+            update: function() {
+                document.getElementById('scoreDisplay').innerText = `점수: ${Math.floor(score)}`;
+                document.getElementById('coinDisplay').innerText = `💰 ${data.coins}`;
+            },
+            openShop: function() {
+                document.getElementById('startScreen').style.display = 'none';
+                document.getElementById('gameOverScreen').style.display = 'none';
+                document.getElementById('shopScreen').style.display = 'flex';
+                document.getElementById('shopCoins').innerText = data.coins;
+                this.renderShop();
+            },
+            closeShop: function() {
+                document.getElementById('shopScreen').style.display = 'none';
+                document.getElementById('startScreen').style.display = 'flex';
+            },
+            renderShop: function() {
+                const grid = document.getElementById('skinGrid');
+                grid.innerHTML = '';
+                data.skins.forEach(skin => {
+                    const el = document.createElement('div');
+                    const hasSkin = data.inventory.includes(skin.id);
+                    const isEquipped = data.equipped === skin.id;
+                    
+                    el.className = `skin-item ${isEquipped ? 'selected' : ''}`;
+                    el.innerHTML = `
+                        <div style="font-size:30px">${skin.icon}</div>
+                        <div>${skin.name}</div>
+                        <div class="price-tag">${hasSkin ? (isEquipped ? '장착중' : '보유중') : `💰 ${skin.price}`}</div>
+                    `;
+                    el.onclick = () => this.buyOrEquip(skin);
+                    grid.appendChild(el);
+                });
+            },
+            buyOrEquip: function(skin) {
+                if (data.inventory.includes(skin.id)) {
+                    // 이미 있으면 장착
+                    data.equipped = skin.id;
+                    data.save();
+                    this.renderShop();
+                } else {
+                    // 없으면 구매 시도
+                    if (data.coins >= skin.price) {
+                        data.coins -= skin.price;
+                        data.inventory.push(skin.id);
+                        data.equipped = skin.id; // 구매 즉시 장착
+                        audioSys.playCoin();
+                        data.save();
+                        document.getElementById('shopCoins').innerText = data.coins;
+                        this.renderShop();
+                    } else {
+                        alert("코인이 부족합니다! 게임을 더 플레이하세요.");
+                    }
+                }
+            }
+        };
+    </script>
+</body>
+  </html>
